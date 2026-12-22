@@ -1,0 +1,2679 @@
+<!DOCTYPE html>
+<html lang="ar" style="--accent: #f2748f; --accent-glow: #f2748f66;"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>3D Tulip Bouquet</title>
+  <style>
+    :root {
+      --bg: #040406;
+      --accent: #f2748f;
+      --accent-glow: rgba(242, 116, 143, 0.35);
+      --divider: rgba(255, 255, 255, 0.08);
+      --glass-bg: rgba(14, 14, 20, 0.88);
+      --glass-border: rgba(255, 255, 255, 0.13);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: var(--bg);
+      color: #ffffff;
+      overflow: hidden;
+      font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, Arial, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .app-shell {
+      width: 100%;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      background: radial-gradient(circle at 50% 36%, rgba(42, 22, 32, 0.34) 0%, #040406 64%);
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Hero 3D Canvas Stage (~74% height) */
+    .hero-stage {
+      position: relative;
+      width: 100%;
+      flex: 1 1 74%;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: grab;
+      touch-action: none;
+      overflow: hidden;
+    }
+
+    .hero-stage:active {
+      cursor: grabbing;
+    }
+
+    #displayCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+    }
+
+    #displayCanvas.hd-mode {
+      image-rendering: auto;
+    }
+
+    /* Dedication Label directly below bouquet */
+    .dedication-bar {
+      width: 100%;
+      max-width: 720px;
+      padding: 2px 20px 8px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      z-index: 6;
+      opacity: 0;
+      transform: translateY(6px);
+      transition: opacity 0.9s ease, transform 0.9s ease;
+      pointer-events: none;
+    }
+
+    .dedication-bar.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .dedication-bar.empty {
+      display: none;
+    }
+
+    .dedication-main {
+      font-size: clamp(14px, 3.8vw, 18px);
+      font-weight: 700;
+      color: #f8eff2;
+      letter-spacing: 0.02em;
+      text-shadow: 0 0 18px var(--accent-glow), 0 1px 4px rgba(0, 0, 0, 0.95);
+      line-height: 1.35;
+    }
+
+    /* Live Syntax-Highlighted Python Code Pane (~22% height) */
+    .code-terminal {
+      width: 100%;
+      max-width: 720px;
+      flex: 0 0 22%;
+      position: relative;
+      overflow: hidden;
+      border-top: 1px solid var(--divider);
+      background: linear-gradient(to bottom, rgba(7, 7, 11, 0.96), #040406);
+      padding: 6px 14px calc(12px + env(safe-area-inset-bottom)) 14px;
+      font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+      font-size: clamp(9.5px, 2.35vw, 11.2px);
+      line-height: 1.54;
+      direction: ltr;
+      text-align: left;
+      transition: flex-basis 0.3s ease, opacity 0.25s ease, border-color 0.25s ease;
+    }
+
+    .code-terminal.hidden-code {
+      flex: 0 0 0%;
+      height: 0;
+      padding: 0;
+      border-top-color: transparent;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .code-track {
+      will-change: transform;
+    }
+
+    .code-row {
+      display: flex;
+      white-space: pre;
+      min-height: 1.54em;
+    }
+
+    .ln {
+      flex: 0 0 32px;
+      color: #46485e;
+      text-align: right;
+      padding-right: 11px;
+      user-select: none;
+    }
+
+    .lc {
+      color: #cfd4e6;
+      overflow: hidden;
+    }
+
+    .tk-kw  { color: #b996f8; }
+    .tk-fn  { color: #7cd4fd; }
+    .tk-num { color: #f6bd78; }
+    .tk-cm  { color: #595e75; font-style: italic; }
+
+    .code-fade-top {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 14px;
+      background: linear-gradient(to bottom, #040406, transparent);
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    .code-fade-bottom {
+      position: absolute;
+      bottom: 0; left: 0; right: 0;
+      height: 36px;
+      background: linear-gradient(to top, #040406 25%, transparent);
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    /* Single Sleek Top-Right Button */
+    .top-action-btn {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top));
+      right: 12px;
+      z-index: 40;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(18, 18, 25, 0.58);
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      direction: rtl;
+      transition: opacity 0.28s ease, transform 0.28s ease, background 0.2s ease;
+    }
+
+    .top-action-btn:hover {
+      background: rgba(30, 30, 42, 0.78);
+    }
+
+    .top-action-btn.hidden-ui {
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-10px) scale(0.94);
+    }
+
+    .btn-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+    }
+
+    /* Subtle Replay Icon for Gift Mode */
+    .gift-replay-btn {
+      position: fixed;
+      top: max(12px, env(safe-area-inset-top));
+      right: 12px;
+      z-index: 40;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(18, 18, 25, 0.45);
+      color: rgba(255, 255, 255, 0.8);
+      font-size: 15px;
+      cursor: pointer;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+
+    .gift-replay-btn.visible {
+      display: inline-flex;
+    }
+
+    /* Customization Drawer */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.62);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      z-index: 50;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+
+    .modal-backdrop.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .custom-modal {
+      position: fixed;
+      bottom: 0;
+      left: 50%;
+      transform: translate(-50%, 105%);
+      width: 100%;
+      max-width: 480px;
+      max-height: 88dvh;
+      overflow-y: auto;
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
+      border-bottom: none;
+      border-radius: 24px 24px 0 0;
+      backdrop-filter: blur(24px);
+      -webkit-backdrop-filter: blur(24px);
+      padding: 14px 20px calc(22px + env(safe-area-inset-bottom)) 20px;
+      z-index: 60;
+      direction: rtl;
+      text-align: right;
+      transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+      box-shadow: 0 -18px 52px rgba(0, 0, 0, 0.82);
+    }
+
+    .custom-modal.open {
+      transform: translate(-50%, 0);
+    }
+
+    .modal-handle {
+      width: 42px;
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.22);
+      margin: 0 auto 14px auto;
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+
+    .modal-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    .btn-close {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.07);
+      color: #e4e4e7;
+      font-size: 18px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .field-group {
+      margin-bottom: 15px;
+    }
+
+    .field-label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: rgba(255, 255, 255, 0.74);
+      margin-bottom: 7px;
+    }
+
+    .text-input {
+      width: 100%;
+      padding: 10px 13px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(0, 0, 0, 0.52);
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 13.5px;
+      outline: none;
+      transition: border-color 0.2s ease;
+    }
+
+    .text-input:focus {
+      border-color: var(--accent);
+    }
+
+    /* Segmented Render Mode Toggle */
+    .mode-seg {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      padding: 4px;
+      border-radius: 13px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .mode-btn {
+      padding: 9px 10px;
+      border-radius: 10px;
+      border: none;
+      background: transparent;
+      color: rgba(255, 255, 255, 0.7);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .mode-btn.active {
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    }
+
+    .palette-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+
+    .palette-btn {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 9px 11px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      background: rgba(255, 255, 255, 0.04);
+      color: #e4e4e7;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .palette-btn.active {
+      border-color: var(--accent);
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+    }
+
+    .swatch {
+      width: 17px;
+      height: 17px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+    }
+
+    .toggle-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: rgba(255, 255, 255, 0.88);
+    }
+
+    .switch {
+      position: relative;
+      width: 40px;
+      height: 22px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider-pill {
+      position: absolute;
+      inset: 0;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.18);
+      cursor: pointer;
+      transition: background 0.2s ease;
+    }
+
+    .slider-pill::before {
+      content: "";
+      position: absolute;
+      width: 16px;
+      height: 16px;
+      left: 3px;
+      top: 3px;
+      border-radius: 50%;
+      background: #ffffff;
+      transition: transform 0.2s ease;
+    }
+
+    .switch input:checked + .slider-pill {
+      background: var(--accent);
+    }
+
+    .switch input:checked + .slider-pill::before {
+      transform: translateX(18px);
+    }
+
+    .range-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .range-wrap input[type="range"] {
+      flex: 1;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .range-val {
+      font-family: ui-monospace, monospace;
+      font-size: 11.5px;
+      color: rgba(255, 255, 255, 0.72);
+      min-width: 36px;
+      text-align: center;
+    }
+
+    .quick-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .btn-secondary {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.06);
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .btn-primary {
+      width: 100%;
+      padding: 12px 16px;
+      border-radius: 13px;
+      border: none;
+      background: linear-gradient(135deg, #f2748f, #c8365e);
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 6px 22px rgba(217, 74, 114, 0.36);
+    }
+
+    .helper-note {
+      margin-top: 8px;
+      font-size: 11.5px;
+      color: rgba(255, 255, 255, 0.5);
+      line-height: 1.55;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translate(-50%, 18px);
+      background: rgba(20, 20, 28, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      color: #ffffff;
+      padding: 9px 18px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      z-index: 100;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease, transform 0.25s ease;
+      white-space: nowrap;
+      direction: rtl;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Hero 3D Solid Pixel/HD Bouquet Canvas -->
+    <div class="hero-stage" id="heroStage">
+      <canvas id="displayCanvas" width="948" height="611" class="hd-mode"></canvas>
+    </div>
+
+    <!-- Dedication / Signature -->
+    <div class="dedication-bar visible" id="dedicationBar">
+      <div class="dedication-main" id="dedicationMain" dir="auto">إلي ملوكتي حبيبة قلبي 🫂❤️</div>
+    </div>
+
+    <!-- Bottom Live Syntax-Highlighted Python Code Terminal -->
+    <div class="code-terminal" id="codeTerminal">
+      <div class="code-fade-top"></div>
+      <div class="code-track" id="codeTrack" style="transform: translate3d(0px, -59.36px, 0px);"><div id="cb0"><div class="code-row"><span class="ln">294</span><span class="lc"><span class="tk-kw">def</span> <span class="tk-fn">build_tulip_bouquet</span>(count=<span class="tk-num">11</span>, tiers=<span class="tk-num">3</span>):</span></div><div class="code-row"><span class="ln">295</span><span class="lc"><span class="tk-cm">    # Parametric 6-petal cupped tulips + pleated kraft paper cone</span></span></div><div class="code-row"><span class="ln">296</span><span class="lc">    knots = <span class="tk-fn">np</span>.array((<span class="tk-num">0.0</span>, <span class="tk-num">0.14</span>, <span class="tk-num">0.42</span>, <span class="tk-num">0.75</span>, <span class="tk-num">1.0</span>))</span></div><div class="code-row"><span class="ln">297</span><span class="lc">    closed = <span class="tk-fn">np</span>.array((<span class="tk-num">0.05</span>, <span class="tk-num">0.24</span>, <span class="tk-num">0.34</span>, <span class="tk-num">0.25</span>, <span class="tk-num">0.08</span>))</span></div><div class="code-row"><span class="ln">298</span><span class="lc">    opened = <span class="tk-fn">np</span>.array((<span class="tk-num">0.06</span>, <span class="tk-num">0.36</span>, <span class="tk-num">0.62</span>, <span class="tk-num">0.64</span>, <span class="tk-num">0.50</span>))</span></div><div class="code-row"><span class="ln">299</span><span class="lc">    <span class="tk-kw">for</span> petal <span class="tk-kw">in</span> <span class="tk-fn">range</span>(<span class="tk-num">6</span>):</span></div><div class="code-row"><span class="ln">300</span><span class="lc">        outer = (petal % <span class="tk-num">2</span> == <span class="tk-num">0</span>)</span></div><div class="code-row"><span class="ln">301</span><span class="lc">        angle = TAU * petal / <span class="tk-num">6</span> + <span class="tk-fn">math</span>.radians(<span class="tk-num">60</span>) * outline * u</span></div><div class="code-row"><span class="ln">302</span><span class="lc">        r = <span class="tk-fn">mix</span>(closed, opened, bloom_t) * (<span class="tk-num">1.10</span> <span class="tk-kw">if</span> outer <span class="tk-kw">else</span> <span class="tk-num">0.90</span>)</span></div><div class="code-row"><span class="ln">303</span><span class="lc">        r += <span class="tk-num">0.015</span> * <span class="tk-fn">np</span>.sin(<span class="tk-num">5.0</span> * u + wave) * (s ** <span class="tk-num">3</span>)</span></div><div class="code-row"><span class="ln">304</span><span class="lc">        height = TULIP_H * s * (<span class="tk-num">1.0</span> <span class="tk-kw">if</span> outer <span class="tk-kw">else</span> <span class="tk-num">1.04</span>) - <span class="tk-num">0.03</span> * u ** <span class="tk-num">2</span> * s</span></div><div class="code-row"><span class="ln">305</span><span class="lc">        flame = <span class="tk-fn">smoothstep</span>(<span class="tk-num">0.88</span>, <span class="tk-num">0.26</span>, <span class="tk-fn">np</span>.abs(u))</span></div><div class="code-row"><span class="ln">306</span><span class="lc">        color = <span class="tk-fn">mix</span>(PETAL_PALE, PETAL_MID, flame * (<span class="tk-num">0.55</span> + <span class="tk-num">0.45</span> * <span class="tk-fn">smoothstep</span>(<span class="tk-num">1.0</span>, <span class="tk-num">0.5</span>, s)))</span></div><div class="code-row"><span class="ln">307</span><span class="lc">        heart = <span class="tk-fn">np</span>.exp(-((u / (<span class="tk-num">0.45</span> - <span class="tk-num">0.18</span> * s)) ** <span class="tk-num">2</span>)) * <span class="tk-fn">smoothstep</span>(<span class="tk-num">0.05</span>, <span class="tk-num">0.45</span>, s)</span></div><div class="code-row"><span class="ln">308</span><span class="lc">        color = <span class="tk-fn">mix</span>(color, PETAL_DEEP, <span class="tk-fn">np</span>.clip(<span class="tk-num">0.75</span> * heart + <span class="tk-num">0.30</span> * flame, <span class="tk-num">0.0</span>, <span class="tk-num">1.0</span>))</span></div><div class="code-row"><span class="ln">309</span><span class="lc">        vein = (<span class="tk-num">0.5</span> + <span class="tk-num">0.5</span> * <span class="tk-fn">np</span>.cos(u * <span class="tk-num">14.0</span> + <span class="tk-num">0.45</span> * <span class="tk-fn">np</span>.sin(<span class="tk-num">5.0</span> * s))) ** <span class="tk-num">3</span></span></div><div class="code-row"><span class="ln">310</span><span class="lc">        color = <span class="tk-fn">mix</span>(color, PETAL_DEEP, <span class="tk-num">0.22</span> * vein * flame)</span></div><div class="code-row"><span class="ln">311</span><span class="lc">        color = <span class="tk-fn">mix</span>(color, PETAL_BASE, <span class="tk-num">0.80</span> * <span class="tk-fn">smoothstep</span>(<span class="tk-num">0.22</span>, <span class="tk-num">0.02</span>, s))</span></div><div class="code-row"><span class="ln">312</span><span class="lc"><span class="tk-cm">    # Sculpt tall flared kraft cone + folded back sheets + satin bow</span></span></div><div class="code-row"><span class="ln">313</span><span class="lc">    cone = <span class="tk-fn">build_kraft_hourglass</span>(waist_y=-<span class="tk-num">0.62</span>, front_dip=<span class="tk-num">0.45</span>, back_peak=<span class="tk-num">1.08</span>)</span></div><div class="code-row"><span class="ln">314</span><span class="lc">    bow = <span class="tk-fn">build_satin_ribbon_bow</span>(waist_y=-<span class="tk-num">0.62</span>, loops=<span class="tk-num">2</span>, tails=<span class="tk-num">2</span>)</span></div><div class="code-row"><span class="ln">315</span><span class="lc">    <span class="tk-kw">return</span> <span class="tk-fn">rasterize_triangles_zbuffer</span>(mesh, phong_lights=<span class="tk-num">3</span>, pixel_crisp=<span class="tk-kw">True</span>)</span></div></div><div id="cb1"><div class="code-row"><span class="ln">294</span><span class="lc"><span class="tk-kw">def</span> <span class="tk-fn">build_tulip_bouquet</span>(count=<span class="tk-num">11</span>, tiers=<span class="tk-num">3</span>):</span></div><div class="code-row"><span class="ln">295</span><span class="lc"><span class="tk-cm">    # Parametric 6-petal cupped tulips + pleated kraft paper cone</span></span></div><div class="code-row"><span class="ln">296</span><span class="lc">    knots = <span class="tk-fn">np</span>.array((<span class="tk-num">0.0</span>, <span class="tk-num">0.14</span>, <span class="tk-num">0.42</span>, <span class="tk-num">0.75</span>, <span class="tk-num">1.0</span>))</span></div><div class="code-row"><span class="ln">297</span><span class="lc">    closed = <span class="tk-fn">np</span>.array((<span class="tk-num">0.05</span>, <span class="tk-num">0.24</span>, <span class="tk-num">0.34</span>, <span class="tk-num">0.25</span>, <span class="tk-num">0.08</span>))</span></div><div class="code-row"><span class="ln">298</span><span class="lc">    opened = <span class="tk-fn">np</span>.array((<span class="tk-num">0.06</span>, <span class="tk-num">0.36</span>, <span class="tk-num">0.62</span>, <span class="tk-num">0.64</span>, <span class="tk-num">0.50</span>))</span></div><div class="code-row"><span class="ln">299</span><span class="lc">    <span class="tk-kw">for</span> petal <span class="tk-kw">in</span> <span class="tk-fn">range</span>(<span class="tk-num">6</span>):</span></div><div class="code-row"><span class="ln">300</span><span class="lc">        outer = (petal % <span class="tk-num">2</span> == <span class="tk-num">0</span>)</span></div><div class="code-row"><span class="ln">301</span><span class="lc">        angle = TAU * petal / <span class="tk-num">6</span> + <span class="tk-fn">math</span>.radians(<span class="tk-num">60</span>) * outline * u</span></div><div class="code-row"><span class="ln">302</span><span class="lc">        r = <span class="tk-fn">mix</span>(closed, opened, bloom_t) * (<span class="tk-num">1.10</span> <span class="tk-kw">if</span> outer <span class="tk-kw">else</span> <span class="tk-num">0.90</span>)</span></div><div class="code-row"><span class="ln">303</span><span class="lc">        r += <span class="tk-num">0.015</span> * <span class="tk-fn">np</span>.sin(<span class="tk-num">5.0</span> * u + wave) * (s ** <span class="tk-num">3</span>)</span></div><div class="code-row"><span class="ln">304</span><span class="lc">        height = TULIP_H * s * (<span class="tk-num">1.0</span> <span class="tk-kw">if</span> outer <span class="tk-kw">else</span> <span class="tk-num">1.04</span>) - <span class="tk-num">0.03</span> * u ** <span class="tk-num">2</span> * s</span></div><div class="code-row"><span class="ln">305</span><span class="lc">        flame = <span class="tk-fn">smoothstep</span>(<span class="tk-num">0.88</span>, <span class="tk-num">0.26</span>, <span class="tk-fn">np</span>.abs(u))</span></div><div class="code-row"><span class="ln">306</span><span class="lc">        color = <span class="tk-fn">mix</span>(PETAL_PALE, PETAL_MID, flame * (<span class="tk-num">0.55</span> + <span class="tk-num">0.45</span> * <span class="tk-fn">smoothstep</span>(<span class="tk-num">1.0</span>, <span class="tk-num">0.5</span>, s)))</span></div><div class="code-row"><span class="ln">307</span><span class="lc">        heart = <span class="tk-fn">np</span>.exp(-((u / (<span class="tk-num">0.45</span> - <span class="tk-num">0.18</span> * s)) ** <span class="tk-num">2</span>)) * <span class="tk-fn">smoothstep</span>(<span class="tk-num">0.05</span>, <span class="tk-num">0.45</span>, s)</span></div><div class="code-row"><span class="ln">308</span><span class="lc">        color = <span class="tk-fn">mix</span>(color, PETAL_DEEP, <span class="tk-fn">np</span>.clip(<span class="tk-num">0.75</span> * heart + <span class="tk-num">0.30</span> * flame, <span class="tk-num">0.0</span>, <span class="tk-num">1.0</span>))</span></div><div class="code-row"><span class="ln">309</span><span class="lc">        vein = (<span class="tk-num">0.5</span> + <span class="tk-num">0.5</span> * <span class="tk-fn">np</span>.cos(u * <span class="tk-num">14.0</span> + <span class="tk-num">0.45</span> * <span class="tk-fn">np</span>.sin(<span class="tk-num">5.0</span> * s))) ** <span class="tk-num">3</span></span></div><div class="code-row"><span class="ln">310</span><span class="lc">        color = <span class="tk-fn">mix</span>(color, PETAL_DEEP, <span class="tk-num">0.22</span> * vein * flame)</span></div><div class="code-row"><span class="ln">311</span><span class="lc">        color = <span class="tk-fn">mix</span>(color, PETAL_BASE, <span class="tk-num">0.80</span> * <span class="tk-fn">smoothstep</span>(<span class="tk-num">0.22</span>, <span class="tk-num">0.02</span>, s))</span></div><div class="code-row"><span class="ln">312</span><span class="lc"><span class="tk-cm">    # Sculpt tall flared kraft cone + folded back sheets + satin bow</span></span></div><div class="code-row"><span class="ln">313</span><span class="lc">    cone = <span class="tk-fn">build_kraft_hourglass</span>(waist_y=-<span class="tk-num">0.62</span>, front_dip=<span class="tk-num">0.45</span>, back_peak=<span class="tk-num">1.08</span>)</span></div><div class="code-row"><span class="ln">314</span><span class="lc">    bow = <span class="tk-fn">build_satin_ribbon_bow</span>(waist_y=-<span class="tk-num">0.62</span>, loops=<span class="tk-num">2</span>, tails=<span class="tk-num">2</span>)</span></div><div class="code-row"><span class="ln">315</span><span class="lc">    <span class="tk-kw">return</span> <span class="tk-fn">rasterize_triangles_zbuffer</span>(mesh, phong_lights=<span class="tk-num">3</span>, pixel_crisp=<span class="tk-kw">True</span>)</span></div></div></div>
+      <div class="code-fade-bottom"></div>
+    </div>
+  </div>
+
+  <!-- Single Sleek Top-Right Customize Button -->
+  <button class="top-action-btn" id="btnOpenModal" type="button">
+    <span class="btn-dot"></span>
+    <span>تخصيص وإرسال</span>
+  </button>
+
+  <!-- Subtle Replay Button (Shown in exported Gift Mode) -->
+  <button class="gift-replay-btn" id="btnGiftReplay" type="button" aria-label="إعادة التفتح">↻</button>
+
+  <!-- Customization Drawer -->
+  <div class="modal-backdrop" id="modalBackdrop"></div>
+  <div class="custom-modal" id="customModal" role="dialog" aria-modal="true">
+    <div class="modal-handle"></div>
+    <div class="modal-header">
+      <div class="modal-title">تخصيص البوكيه وإرساله كهدية</div>
+      <button class="btn-close" id="btnCloseModal" type="button" aria-label="إغلاق">×</button>
+    </div>
+
+    <div class="field-group">
+      <label class="field-label" for="inputMsg">رسالة الإهداء أو الاسم (اتركه فارغاً لإخفائه)</label>
+      <input type="text" id="inputMsg" class="text-input" dir="auto" maxlength="54" placeholder="مثال: إلى أغلى إنسان 🌸 أو for you ✿">
+    </div>
+
+    <div class="field-group">
+      <span class="field-label">ستايل العرض</span>
+      <div class="mode-seg">
+        <button type="button" class="mode-btn" id="btnModePixel">بيكسل 3D (زي الفيديو)</button>
+        <button type="button" class="mode-btn active" id="btnModeHD">3D فائق الجودة (HD)</button>
+      </div>
+    </div>
+
+    <div class="field-group">
+      <span class="field-label">لون البوكيه</span>
+      <div class="palette-grid" id="paletteGrid"><button type="button" class="palette-btn active" data-key="coral_pink"><span class="swatch" style="background:linear-gradient(135deg, #ffe2ea, #ef6585, #8a1636)"></span><span>وردي مرجاني (زي الفيديو)</span></button><button type="button" class="palette-btn" data-key="velvet_crimson"><span class="swatch" style="background:linear-gradient(135deg, #ff7c8e, #c81432, #4a0612)"></span><span>أحمر مخملي</span></button><button type="button" class="palette-btn" data-key="royal_lavender"><span class="swatch" style="background:linear-gradient(135deg, #f4e8ff, #a970eb, #4c1d8c)"></span><span>لافندر ملكي</span></button><button type="button" class="palette-btn" data-key="sunny_gold"><span class="swatch" style="background:linear-gradient(135deg, #fff5c4, #f5a642, #c4541c)"></span><span>أصفر شمسي</span></button><button type="button" class="palette-btn" data-key="pearl_white"><span class="swatch" style="background:linear-gradient(135deg, #ffffff, #f5e6e8, #c9b2b6)"></span><span>أبيض لؤلؤي</span></button></div>
+    </div>
+
+    <div class="field-group">
+      <span class="field-label">خيارات إضافية</span>
+      <div class="toggle-list">
+        <label class="toggle-row">
+          <span>إظهار كود البرمجة بالأسفل</span>
+          <span class="switch"><input type="checkbox" id="chkCode"><span class="slider-pill"></span></span>
+        </label>
+        <div class="range-wrap">
+          <span style="font-size:12.5px;font-weight:600;color:rgba(255,255,255,0.88);">سرعة الدوران</span>
+          <input type="range" id="rngSpeed" min="0" max="2.2" step="0.1" value="1.0">
+          <span class="range-val" id="speedVal">1.0x</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="quick-row">
+      <button class="btn-secondary" id="btnReplay" type="button">إعادة حركة التفتح</button>
+      <button class="btn-secondary" id="btnCleanMode" type="button">وضع التصوير النظيف</button>
+    </div>
+
+    <button class="btn-primary" id="btnDownloadGift" type="button">تحميل هدية جاهزة للإرسال (HTML)</button>
+    <p class="helper-note">
+      الملف يعمل 100% بدون إنترنت على أي موبايل أو كمبيوتر — ابعته على واتساب أو تيليجرام وهيفتح بوضع هدية نظيف بإهدائك وألوانك.
+    </p>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    /* =========================================================================
+       BAKED DEFAULT CONFIG (Automatically updated on Gift HTML export)
+       ========================================================================= */
+    const DEFAULT_CONFIG = /*__GIFT_CONFIG_START__*/{"msg":"إلي ملوكتي حبيبة قلبي 🫂❤️","palette":"coral_pink","renderMode":"hd","showCode":true,"spinSpeed":1,"giftMode":true}/*__GIFT_CONFIG_END__*/;
+
+    /* =========================================================================
+       5 CURATED LUXURY FLORIST PALETTES
+       ========================================================================= */
+    const PALETTES = {
+      coral_pink: {
+        name: "وردي مرجاني (زي الفيديو)",
+        swatch: "linear-gradient(135deg, #ffe2ea, #ef6585, #8a1636)",
+        accent: "#f2748f",
+        deep: [142, 22, 54],
+        mid: [236, 98, 128],
+        pale: [255, 224, 232],
+        base: [235, 198, 162],
+        wrapLight: [224, 194, 158],
+        wrapMid: [184, 147, 108],
+        wrapDark: [104, 76, 48],
+        ribbon: [232, 134, 154],
+        petalFloat: [248, 156, 180]
+      },
+      velvet_crimson: {
+        name: "أحمر مخملي",
+        swatch: "linear-gradient(135deg, #ff7c8e, #c81432, #4a0612)",
+        accent: "#e63b56",
+        deep: [98, 8, 22],
+        mid: [208, 26, 52],
+        pale: [255, 148, 160],
+        base: [132, 22, 34],
+        wrapLight: [108, 100, 94],
+        wrapMid: [64, 60, 62],
+        wrapDark: [30, 28, 32],
+        ribbon: [218, 38, 64],
+        petalFloat: [238, 72, 94]
+      },
+      royal_lavender: {
+        name: "لافندر ملكي",
+        swatch: "linear-gradient(135deg, #f4e8ff, #a970eb, #4c1d8c)",
+        accent: "#bc8af8",
+        deep: [84, 34, 148],
+        mid: [172, 118, 238],
+        pale: [244, 230, 255],
+        base: [218, 200, 238],
+        wrapLight: [238, 230, 220],
+        wrapMid: [198, 186, 174],
+        wrapDark: [122, 112, 104],
+        ribbon: [184, 140, 228],
+        petalFloat: [214, 178, 255]
+      },
+      sunny_gold: {
+        name: "أصفر شمسي",
+        swatch: "linear-gradient(135deg, #fff5c4, #f5a642, #c4541c)",
+        accent: "#f7b148",
+        deep: [192, 82, 24],
+        mid: [248, 174, 62],
+        pale: [255, 244, 188],
+        base: [238, 194, 92],
+        wrapLight: [228, 202, 164],
+        wrapMid: [188, 152, 110],
+        wrapDark: [112, 82, 50],
+        ribbon: [236, 186, 86],
+        petalFloat: [255, 206, 118]
+      },
+      pearl_white: {
+        name: "أبيض لؤلؤي",
+        swatch: "linear-gradient(135deg, #ffffff, #f5e6e8, #c9b2b6)",
+        accent: "#ebd5da",
+        deep: [176, 148, 156],
+        mid: [238, 224, 228],
+        pale: [255, 252, 253],
+        base: [224, 212, 184],
+        wrapLight: [186, 198, 182],
+        wrapMid: [142, 156, 138],
+        wrapDark: [82, 94, 78],
+        ribbon: [228, 208, 178],
+        petalFloat: [252, 240, 244]
+      }
+    };
+
+    /* =========================================================================
+       LIVE PYTHON CODE PANE (PARAMETRIC TULIP & KRAFT CONE)
+       ========================================================================= */
+    const RAW_CODE_LINES = [
+      "def build_tulip_bouquet(count=11, tiers=3):",
+      "    # Parametric 6-petal cupped tulips + pleated kraft paper cone",
+      "    knots = np.array((0.0, 0.14, 0.42, 0.75, 1.0))",
+      "    closed = np.array((0.05, 0.24, 0.34, 0.25, 0.08))",
+      "    opened = np.array((0.06, 0.36, 0.62, 0.64, 0.50))",
+      "    for petal in range(6):",
+      "        outer = (petal % 2 == 0)",
+      "        angle = TAU * petal / 6 + math.radians(60) * outline * u",
+      "        r = mix(closed, opened, bloom_t) * (1.10 if outer else 0.90)",
+      "        r += 0.015 * np.sin(5.0 * u + wave) * (s ** 3)",
+      "        height = TULIP_H * s * (1.0 if outer else 1.04) - 0.03 * u ** 2 * s",
+      "        flame = smoothstep(0.88, 0.26, np.abs(u))",
+      "        color = mix(PETAL_PALE, PETAL_MID, flame * (0.55 + 0.45 * smoothstep(1.0, 0.5, s)))",
+      "        heart = np.exp(-((u / (0.45 - 0.18 * s)) ** 2)) * smoothstep(0.05, 0.45, s)",
+      "        color = mix(color, PETAL_DEEP, np.clip(0.75 * heart + 0.30 * flame, 0.0, 1.0))",
+      "        vein = (0.5 + 0.5 * np.cos(u * 14.0 + 0.45 * np.sin(5.0 * s))) ** 3",
+      "        color = mix(color, PETAL_DEEP, 0.22 * vein * flame)",
+      "        color = mix(color, PETAL_BASE, 0.80 * smoothstep(0.22, 0.02, s))",
+      "    # Sculpt tall flared kraft cone + folded back sheets + satin bow",
+      "    cone = build_kraft_hourglass(waist_y=-0.62, front_dip=0.45, back_peak=1.08)",
+      "    bow = build_satin_ribbon_bow(waist_y=-0.62, loops=2, tails=2)",
+      "    return rasterize_triangles_zbuffer(mesh, phong_lights=3, pixel_crisp=True)"
+    ];
+
+    function highlightPythonLine(line) {
+      let s = line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      if (s.trim().startsWith("#")) return `<span class="tk-cm">${s}</span>`;
+      s = s.replace(/\b(def|for|in|if|else|return|True|False)\b/g, '<span class="tk-kw">$1</span>');
+      s = s.replace(/\b(np|math|range|mix|smoothstep|build_tulip_bouquet|build_kraft_hourglass|build_satin_ribbon_bow|rasterize_triangles_zbuffer)\b/g, '<span class="tk-fn">$1</span>');
+      s = s.replace(/\b(\d+\.\d+|\d+)\b/g, '<span class="tk-num">$1</span>');
+      return s;
+    }
+
+    /* =========================================================================
+       APP STATE
+       ========================================================================= */
+    const state = {
+      msg: DEFAULT_CONFIG.msg,
+      paletteKey: PALETTES[DEFAULT_CONFIG.palette] ? DEFAULT_CONFIG.palette : "coral_pink",
+      renderMode: DEFAULT_CONFIG.renderMode === "hd" ? "hd" : "pixel",
+      showCode: Boolean(DEFAULT_CONFIG.showCode),
+      spinSpeed: Number(DEFAULT_CONFIG.spinSpeed ?? 1.0),
+      giftMode: Boolean(DEFAULT_CONFIG.giftMode),
+      uiHidden: Boolean(DEFAULT_CONFIG.giftMode),
+      bloomStart: performance.now(),
+      rotY: -0.22,
+      rotX: 0.34, // ~20 deg downward tilt to look into the tulip cups
+      velY: 0,
+      velX: 0,
+      zoom: 1.0,
+      isDragging: false,
+      lastX: 0,
+      lastY: 0
+    };
+
+    /* =========================================================================
+       MATH & PRNG HELPERS
+       ========================================================================= */
+    const TAU = Math.PI * 2;
+
+    function createRNG(seed) {
+      let s = seed >>> 0;
+      return function () {
+        s = (s + 0x6D2B79F5) >>> 0;
+        let t = Math.imul(s ^ (s >>> 15), 1 | s);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+    function smoothstep(e0, e1, x) {
+      const t = clamp((x - e0) / (e1 - e0), 0, 1);
+      return t * t * (3 - 2 * t);
+    }
+    function lerp(a, b, t) { return a + (b - a) * t; }
+    function mixRGB(c1, c2, t) {
+      const k = clamp(t, 0, 1);
+      return [
+        c1[0] + (c2[0] - c1[0]) * k,
+        c1[1] + (c2[1] - c1[1]) * k,
+        c1[2] + (c2[2] - c1[2]) * k
+      ];
+    }
+    function norm3(x, y, z) {
+      const l = Math.hypot(x, y, z) || 1;
+      return [x / l, y / l, z / l];
+    }
+    function cross3(ax, ay, az, bx, by, bz) {
+      return [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx];
+    }
+
+    /* =========================================================================
+       3D SOLID TRIANGLE MESH BUILDER (~3,800 TRIANGLES)
+       Vertex attributes:
+         vX, vY, vZ     : Final open 3D position
+         vBx, vBy, vBz  : Start / closed-bud 3D position (for bloom morphing)
+         vNX, vNY, vNZ  : Smooth vertex normal
+         vR, vG, vB     : Botanical base RGB (0..255)
+         vPhase         : Animation phase (0=wrap, 1=stems/leaves, 2=tulips, 3=ribbon)
+         vMat           : 0=kraft, 1=leaf/stem, 2=petal, 3=ribbon, 4=stamen/pistil
+         vDelay         : Stagger delay (0..1)
+       ========================================================================= */
+    let vertCount = 0;
+    let triCount = 0;
+    let vX, vY, vZ, vBx, vBy, vBz, vNX, vNY, vNZ, vR, vG, vB, vPhase, vMat, vDelay;
+    let tI0, tI1, tI2;
+
+    // Transformed per-frame vertex buffers
+    let sX, sY, sZ, sR, sG, sB;
+
+    // Baby's breath micro-dots & floating 3D petals
+    let babysBreath = [];
+    let floatPetals = [];
+
+    function buildBouquetMesh(paletteKey) {
+      const P = PALETTES[paletteKey] || PALETTES.coral_pink;
+      const rng = createRNG(42197);
+
+      const ax = [], ay = [], az = [];
+      const abx = [], aby = [], abz = [];
+      const anx = [], any = [], anz = [];
+      const ar = [], ag = [], ab = [];
+      const aph = [], amt = [], adl = [];
+      const i0 = [], i1 = [], i2 = [];
+
+      function addVert(x, y, z, bx, by, bz, nx, ny, nz, r, g, b, phase, mat, delay) {
+        const l = Math.hypot(nx, ny, nz) || 1;
+        ax.push(x); ay.push(y); az.push(z);
+        abx.push(bx); aby.push(by); abz.push(bz);
+        anx.push(nx / l); any.push(ny / l); anz.push(nz / l);
+        ar.push(r); ag.push(g); ab.push(b);
+        aph.push(phase); amt.push(mat); adl.push(delay);
+        return ax.length - 1;
+      }
+
+      function addTri(a, b, c) {
+        i0.push(a); i1.push(b); i2.push(c);
+      }
+
+      function addQuad(a, b, c, d) {
+        addTri(a, b, c);
+        addTri(a, c, d);
+      }
+
+      const waistY = -0.62;
+
+      /* ---------------------------------------------------------------------
+         1. TALL FLARED KRAFT PAPER FLORIST WRAP (Hourglass Cone + Back Fan)
+         --------------------------------------------------------------------- */
+      // A. Main Hourglass Kraft Cone (Lower pleated skirt + pinched waist + upper collar)
+      const cV = 16, cU = 28;
+      const coneIdx = [];
+      for (let vi = 0; vi <= cV; vi++) {
+        const v = vi / cV; // 0 = bottom bell (-1.36), 0.35 = pinched waist (-0.62), 1 = upper collar
+        const row = [];
+        const baseY = lerp(-1.36, 0.56, v);
+        let baseR;
+        if (v < 0.35) {
+          const t = (0.35 - v) / 0.35;
+          baseR = 0.19 + 0.32 * Math.pow(t, 1.2);
+        } else {
+          const t = (v - 0.35) / 0.65;
+          baseR = 0.19 + 0.72 * Math.pow(t, 1.08);
+        }
+        const waistAO = 1.0 - 0.34 * Math.exp(-Math.pow((v - 0.35) / 0.10, 2));
+
+        for (let ui = 0; ui <= cU; ui++) {
+          const th = (ui / cU) * TAU;
+          const pleat = 0.042 * Math.sin(th * 7 + v * 1.4) * (0.3 + 0.7 * Math.abs(v - 0.35));
+          const r = baseR + pleat;
+          const x = r * Math.cos(th);
+          const z = r * Math.sin(th);
+
+          // Front (+Z) dips gently into a V-shape so front tulips are fully visible; Back (-Z) rises higher
+          const backBoost = -Math.sin(th) * 0.28 * smoothstep(0.45, 1.0, v);
+          const y = baseY + backBoost;
+
+          const grain = (rng() - 0.5) * 10;
+          const crease = 0.5 + 0.5 * Math.sin(th * 7 + v * 1.4);
+          let col = mixRGB(P.wrapDark, P.wrapMid, 0.38 + 0.62 * crease);
+          col = mixRGB(col, P.wrapLight, smoothstep(0.62, 1.0, v) * 0.50);
+          col = [
+            clamp(col[0] * waistAO + grain, 0, 255),
+            clamp(col[1] * waistAO + grain, 0, 255),
+            clamp(col[2] * waistAO + grain, 0, 255)
+          ];
+
+          const slope = v < 0.35 ? -0.35 : 0.42;
+          row.push(addVert(
+            x, y, z,
+            x * 0.2, waistY - 0.4, z * 0.2,
+            Math.cos(th), -slope, Math.sin(th),
+            col[0], col[1], col[2],
+            0, 0, v * 0.45
+          ));
+        }
+        coneIdx.push(row);
+      }
+      for (let vi = 0; vi < cV; vi++) {
+        for (let ui = 0; ui < cU; ui++) {
+          addQuad(coneIdx[vi][ui], coneIdx[vi][ui + 1], coneIdx[vi + 1][ui + 1], coneIdx[vi + 1][ui]);
+        }
+      }
+
+      // B. 3 Overlapping Folded Kraft Paper Back/Side Collar Sheets (Tall Florist Framing)
+      const sheetSpecs = [
+        { ang: -2.28, span: 0.54, peakY: 1.06, rad: 0.90 },
+        { ang: -1.57, span: 0.60, peakY: 1.20, rad: 0.96 }, // Tall center-back peak
+        { ang: -0.86, span: 0.54, peakY: 1.06, rad: 0.90 }
+      ];
+      for (let si = 0; si < sheetSpecs.length; si++) {
+        const sp = sheetSpecs[si];
+        const sV = 8, sU = 8;
+        const grid = [];
+        for (let vi = 0; vi <= sV; vi++) {
+          const v = vi / sV;
+          const row = [];
+          for (let ui = 0; ui <= sU; ui++) {
+            const u = (ui / sU) * 2 - 1;
+            const th = sp.ang + u * sp.span * (0.35 + 0.65 * v);
+            const peak = 1.0 - 0.24 * Math.pow(Math.abs(u), 1.5);
+            const y = lerp(waistY + 0.15, sp.peakY * peak, v);
+            const r = 0.22 + sp.rad * Math.pow(v, 1.04) + 0.045 * Math.cos(u * Math.PI * 2.0) * v;
+            const x = r * Math.cos(th);
+            const z = r * Math.sin(th);
+
+            const crease = 0.5 + 0.5 * Math.cos(u * Math.PI * 2.0);
+            const rim = smoothstep(0.80, 1.0, v) + smoothstep(0.80, 1.0, Math.abs(u)) * 0.5;
+            // Subtle dark interior cavity shadow behind the flowers at mid-height
+            const cavityAO = 1.0 - 0.24 * (1 - v) * (1 - Math.abs(u) * 0.6);
+            let col = mixRGB(P.wrapDark, P.wrapMid, 0.36 + 0.64 * crease);
+            col = mixRGB(col, P.wrapLight, clamp(rim * 0.6 + v * 0.22, 0, 1));
+            col = [col[0] * cavityAO, col[1] * cavityAO, col[2] * cavityAO];
+
+            row.push(addVert(
+              x, y, z,
+              0, waistY, 0,
+              Math.cos(th) * 0.85, 0.35, Math.sin(th) * 0.85,
+              col[0], col[1], col[2],
+              0, 0, 0.2 + v * 0.5
+            ));
+          }
+          grid.push(row);
+        }
+        for (let vi = 0; vi < sV; vi++) {
+          for (let ui = 0; ui < sU; ui++) {
+            addQuad(grid[vi][ui], grid[vi][ui + 1], grid[vi + 1][ui + 1], grid[vi + 1][ui]);
+          }
+        }
+      }
+
+      /* ---------------------------------------------------------------------
+         2. 3D SATIN RIBBON, CENTRAL KNOT, 2 BOW LOOPS & 2 FLOWING TAILS
+         --------------------------------------------------------------------- */
+      const RIB = P.ribbon;
+      const RIB_HI = [Math.min(255, RIB[0] + 44), Math.min(255, RIB[1] + 44), Math.min(255, RIB[2] + 44)];
+      const RIB_LO = [RIB[0] * 0.62, RIB[1] * 0.62, RIB[2] * 0.62];
+
+      // Waist ribbon band
+      const rU = 22;
+      const bandTop = [], bandBot = [];
+      for (let ui = 0; ui <= rU; ui++) {
+        const th = (ui / rU) * TAU;
+        const r = 0.245;
+        const x = r * Math.cos(th), z = r * Math.sin(th);
+        bandTop.push(addVert(x, waistY + 0.065, z, 0, waistY, 0, Math.cos(th), 0.15, Math.sin(th), RIB_HI[0], RIB_HI[1], RIB_HI[2], 3, 3, 0.1));
+        bandBot.push(addVert(x, waistY - 0.065, z, 0, waistY, 0, Math.cos(th), -0.15, Math.sin(th), RIB_LO[0], RIB_LO[1], RIB_LO[2], 3, 3, 0.1));
+      }
+      for (let ui = 0; ui < rU; ui++) {
+        addQuad(bandBot[ui], bandBot[ui + 1], bandTop[ui + 1], bandTop[ui]);
+      }
+
+      // Two Sculpted 3D Bow Loops + Two Flowing Ribbon Tails on Front (+Z)
+      for (const side of [-1, 1]) {
+        // Bow loop ribbon strip
+        const lSteps = 16;
+        const lpA = [], lpB = [];
+        for (let t = 0; t <= lSteps; t++) {
+          const p = (t / lSteps) * TAU;
+          const lx = side * (0.035 + 0.23 * Math.pow(Math.sin(p * 0.5), 1.05));
+          const ly = waistY + 0.09 * Math.sin(p) + 0.02;
+          const lz = 0.265 + 0.10 * Math.sin(p * 0.5);
+          const col = mixRGB(RIB_LO, RIB_HI, 0.45 + 0.5 * Math.sin(p * 0.5));
+          lpA.push(addVert(lx, ly + 0.042, lz, 0, waistY, 0.24, side * 0.3, 0.35, 0.88, col[0], col[1], col[2], 3, 3, 0.25));
+          lpB.push(addVert(lx, ly - 0.042, lz, 0, waistY, 0.24, side * 0.3, -0.35, 0.88, RIB_LO[0], RIB_LO[1], RIB_LO[2], 3, 3, 0.25));
+        }
+        for (let t = 0; t < lSteps; t++) {
+          addQuad(lpB[t], lpB[t + 1], lpA[t + 1], lpA[t]);
+        }
+
+        // Flowing ribbon tail
+        const tSteps = 12;
+        const tlL = [], tlR = [];
+        for (let t = 0; t <= tSteps; t++) {
+          const s = t / tSteps;
+          const tx = side * (0.045 + 0.19 * s + 0.03 * Math.sin(s * 5.0));
+          const ty = waistY - 0.03 - 0.62 * s;
+          const tz = 0.27 + 0.08 * Math.sin(s * 2.6) + 0.06 * s;
+          const col = mixRGB(RIB_LO, RIB_HI, 0.42 + 0.48 * (1 - s * 0.35));
+          tlL.push(addVert(tx - 0.028, ty, tz, 0, waistY, 0.24, side * 0.2, 0.1, 0.96, col[0], col[1], col[2], 3, 3, 0.35 + s * 0.3));
+          tlR.push(addVert(tx + 0.028, ty, tz, 0, waistY, 0.24, side * 0.2, 0.1, 0.96, RIB_LO[0], RIB_LO[1], RIB_LO[2], 3, 3, 0.35 + s * 0.3));
+        }
+        for (let t = 0; t < tSteps; t++) {
+          addQuad(tlL[t], tlR[t], tlR[t + 1], tlL[t + 1]);
+        }
+      }
+
+      /* ---------------------------------------------------------------------
+         3. 12 SLENDER ARCHING DEEP-GREEN TULIP LEAVES (2x6 Quads each)
+         --------------------------------------------------------------------- */
+      const LEAF_DARK  = [22, 58, 30];
+      const LEAF_MID   = [50, 112, 56];
+      const LEAF_LIGHT = [104, 168, 92];
+
+      const leafCount = 12;
+      for (let i = 0; i < leafCount; i++) {
+        const angle = (i / leafCount) * TAU + (rng() - 0.5) * 0.18;
+        const leafLen = 0.96 + rng() * 0.34;
+        const flare = 0.42 + rng() * 0.28;
+        const cA = Math.cos(angle), sA = Math.sin(angle);
+        const lV = 6;
+        const lGrid = [];
+        for (let si = 0; si <= lV; si++) {
+          const s = si / lV;
+          const width = 0.115 * Math.sin(Math.pow(s, 0.72) * Math.PI);
+          const rad = 0.16 + s * flare + 0.18 * s * s;
+          const pyL = -0.18 + s * leafLen - 0.22 * Math.pow(s, 2.3);
+          const row = [];
+          for (let ui = -1; ui <= 1; ui++) {
+            const x = cA * rad - sA * (ui * width);
+            const z = sA * rad + cA * (ui * width);
+            const y = pyL - 0.025 * Math.abs(ui);
+            const col = mixRGB(
+              mixRGB(LEAF_DARK, LEAF_MID, smoothstep(0.05, 0.65, s)),
+              LEAF_LIGHT,
+              smoothstep(0.50, 1.0, s) * (1 - Math.abs(ui) * 0.4)
+            );
+            row.push(addVert(
+              x, y, z,
+              0, waistY, 0,
+              cA * 0.72 - sA * ui * 0.3, 0.58 - 0.3 * s, sA * 0.72 + cA * ui * 0.3,
+              col[0], col[1], col[2],
+              1, 1, s * 0.5
+            ));
+          }
+          lGrid.push(row);
+        }
+        for (let si = 0; si < lV; si++) {
+          addQuad(lGrid[si][0], lGrid[si][1], lGrid[si + 1][1], lGrid[si + 1][0]);
+          addQuad(lGrid[si][1], lGrid[si][2], lGrid[si + 1][2], lGrid[si + 1][1]);
+        }
+      }
+
+      /* ---------------------------------------------------------------------
+         4. 11 DISTINCT, LARGE, SCULPTURAL 3D TULIPS (3 Florist Tiers)
+            - 4 Front/Lower Hero Tulips
+            - 4 Mid-Tier Tulips
+            - 3 Taller Back-Center Tulips
+         --------------------------------------------------------------------- */
+      const tulipSpecs = [
+        // 4 Front/Lower Hero Tulips (tilted gently outward, clearly separated)
+        { r: 0.56, th: 0.55,  y: 0.44, tilt: 0.48, scale: 1.08, delay: 0.18 },
+        { r: 0.52, th: 1.25,  y: 0.40, tilt: 0.50, scale: 1.12, delay: 0.12 },
+        { r: 0.52, th: 1.92,  y: 0.40, tilt: 0.50, scale: 1.12, delay: 0.15 },
+        { r: 0.56, th: 2.60,  y: 0.44, tilt: 0.48, scale: 1.08, delay: 0.22 },
+        // 4 Mid-Tier Tulips
+        { r: 0.42, th: 0.05,  y: 0.70, tilt: 0.32, scale: 1.06, delay: 0.08 },
+        { r: 0.38, th: 1.57,  y: 0.68, tilt: 0.30, scale: 1.10, delay: 0.04 },
+        { r: 0.42, th: 3.08,  y: 0.70, tilt: 0.32, scale: 1.06, delay: 0.10 },
+        { r: 0.44, th: 4.71,  y: 0.74, tilt: 0.28, scale: 1.04, delay: 0.24 },
+        // 3 Taller Back-Center Hero Tulips
+        { r: 0.28, th: 3.95,  y: 0.94, tilt: 0.16, scale: 1.08, delay: 0.02 },
+        { r: 0.28, th: 5.48,  y: 0.94, tilt: 0.16, scale: 1.08, delay: 0.05 },
+        { r: 0.04, th: 1.57,  y: 1.04, tilt: 0.06, scale: 1.14, delay: 0.00 }
+      ];
+
+      const STEM_COL   = [46, 98, 48];
+      const ANTHER_COL = [44, 18, 24];
+      const PISTIL_COL = [248, 218, 88];
+
+      for (let ti = 0; ti < tulipSpecs.length; ti++) {
+        const sp = tulipSpecs[ti];
+        const fx = sp.r * Math.cos(sp.th);
+        const fz = sp.r * Math.sin(sp.th);
+        const fy = sp.y;
+
+        const up = norm3(Math.sin(sp.tilt) * Math.cos(sp.th), Math.cos(sp.tilt), Math.sin(sp.tilt) * Math.sin(sp.th));
+        const ref = Math.abs(up[1]) < 0.95 ? [0, 1, 0] : [1, 0, 0];
+        const right = norm3(...cross3(up[0], up[1], up[2], ref[0], ref[1], ref[2]));
+        const fwd = cross3(right[0], right[1], right[2], up[0], up[1], up[2]);
+
+        // Curved Green Stem (4-sided tube)
+        const stV = 5;
+        const stRings = [];
+        for (let si = 0; si <= stV; si++) {
+          const t = si / stV;
+          const sx = lerp(0, fx, Math.pow(t, 0.85));
+          const sy = lerp(waistY + 0.05, fy, t);
+          const sz = lerp(0, fz, Math.pow(t, 0.85));
+          const ring = [];
+          for (let ci = 0; ci <= 4; ci++) {
+            const ca = (ci / 4) * TAU;
+            const sr = 0.024;
+            ring.push(addVert(
+              sx + sr * Math.cos(ca), sy, sz + sr * Math.sin(ca),
+              0, waistY, 0,
+              Math.cos(ca), 0.1, Math.sin(ca),
+              STEM_COL[0], STEM_COL[1], STEM_COL[2],
+              1, 1, t * 0.4
+            ));
+          }
+          stRings.push(ring);
+        }
+        for (let si = 0; si < stV; si++) {
+          for (let ci = 0; ci < 4; ci++) {
+            addQuad(stRings[si][ci], stRings[si][ci + 1], stRings[si + 1][ci + 1], stRings[si + 1][ci]);
+          }
+        }
+
+        // 6 Curved Cupped 3D Petals (4x5 Quad Mesh each)
+        const TULIP_H = 0.46 * sp.scale;
+        const TULIP_W = 0.27 * sp.scale;
+
+        for (let petal = 0; petal < 6; petal++) {
+          const outer = petal % 2 === 0;
+          const baseAngle = (TAU * petal) / 6 + (rng() - 0.5) * 0.08;
+          const wavePhase = rng() * TAU;
+
+          // Swirling floating start position for assembly animation
+          const swirlA = baseAngle + ti * 0.9;
+          const swirlR = 1.35 + rng() * 0.65;
+          const swirlX = Math.cos(swirlA) * swirlR;
+          const swirlY = fy + 0.55 + (rng() - 0.5) * 0.6;
+          const swirlZ = Math.sin(swirlA) * swirlR;
+
+          const sSteps = 5;
+          const uSteps = 4;
+          const pGrid = [];
+
+          for (let si = 0; si <= sSteps; si++) {
+            const s = si / sSteps;
+            const outline = Math.pow(Math.sin(Math.PI * (0.34 + 0.62 * s)), 0.65) * Math.pow(1 - Math.pow(s, 6), 0.15);
+            const rOpen = (0.14 + 0.96 * Math.sin(s * Math.PI * 0.78) + 0.20 * s * s) * TULIP_W * (outer ? 1.10 : 0.90);
+            const row = [];
+
+            for (let ui = 0; ui <= uSteps; ui++) {
+              const u = (ui / uSteps) * 2 - 1;
+              const ang = baseAngle + 1.04 * outline * u;
+              const ruffle = 0.014 * Math.sin(5 * u + wavePhase) * Math.pow(s, 3);
+              const rO = rOpen + 0.026 * u * u + ruffle;
+              const hO = TULIP_H * s * (outer ? 1.00 : 1.04) - 0.03 * u * u * s;
+
+              const cA = Math.cos(ang), sA = Math.sin(ang);
+              const wx = fx + right[0] * (rO * cA) + up[0] * hO + fwd[0] * (rO * sA);
+              const wy = fy + right[1] * (rO * cA) + up[1] * hO + fwd[1] * (rO * sA);
+              const wz = fz + right[2] * (rO * cA) + up[2] * hO + fwd[2] * (rO * sA);
+
+              const wnx = right[0] * cA + up[0] * (0.20 + 0.34 * s) + fwd[0] * sA;
+              const wny = right[1] * cA + up[1] * (0.20 + 0.34 * s) + fwd[1] * sA;
+              const wnz = right[2] * cA + up[2] * (0.20 + 0.34 * s) + fwd[2] * sA;
+
+              // Rich Botanical Vertex Coloring + Deep Cup AO
+              const flame = smoothstep(0.88, 0.26, Math.abs(u));
+              let col = mixRGB(P.pale, P.mid, flame * (0.52 + 0.48 * smoothstep(1.0, 0.52, s)));
+              const heart = Math.exp(-Math.pow(u / (0.46 - 0.18 * s), 2)) * smoothstep(0.06, 0.48, s);
+              col = mixRGB(col, P.deep, clamp(0.72 * heart + 0.30 * flame * (1 - s * 0.45), 0, 1));
+              const vein = Math.pow(0.5 + 0.5 * Math.cos(u * 14 + 0.45 * Math.sin(5 * s + wavePhase)), 3);
+              col = mixRGB(col, P.deep, 0.22 * vein * flame);
+              col = mixRGB(col, P.base, 0.78 * smoothstep(0.20, 0.02, s));
+              // Creamy pastel-pink upper petal rims/tips
+              col = mixRGB(col, P.pale, 0.46 * smoothstep(0.82, 1.0, s));
+              // Subtle dark ambient occlusion at cup base & inner petals so each tulip pops out
+              const cupAO = (0.72 + 0.28 * smoothstep(0.0, 0.45, s)) * (outer ? 1.0 : 0.88);
+              col = [col[0] * cupAO, col[1] * cupAO, col[2] * cupAO];
+
+              // Tiny sparkling dewdrop accent on select outer petal vertices
+              if (outer && si === 3 && ui === 2 && rng() < 0.45) {
+                col = [255, 252, 254];
+              }
+
+              row.push(addVert(
+                wx, wy, wz,
+                swirlX + (wx - fx) * 0.3, swirlY + (wy - fy) * 0.3, swirlZ + (wz - fz) * 0.3,
+                wnx, wny, wnz,
+                col[0], col[1], col[2],
+                2, 2, sp.delay
+              ));
+            }
+            pGrid.push(row);
+          }
+          for (let si = 0; si < sSteps; si++) {
+            for (let ui = 0; ui < uSteps; ui++) {
+              addQuad(pGrid[si][ui], pGrid[si][ui + 1], pGrid[si + 1][ui + 1], pGrid[si + 1][ui]);
+            }
+          }
+        }
+
+        // 6 Tiny Dark/Gold Anthers + Central Pistil inside the open cup
+        for (let j = 0; j < 7; j++) {
+          const isCenter = j === 6;
+          const a = (TAU * j) / 6;
+          const rad = isCenter ? 0 : 0.052 * sp.scale;
+          const tall = (isCenter ? 0.22 : 0.25) * sp.scale;
+          const bx = fx + right[0] * (rad * Math.cos(a)) + fwd[0] * (rad * Math.sin(a));
+          const by = fy + right[1] * (rad * Math.cos(a)) + fwd[1] * (rad * Math.sin(a));
+          const bz = fz + right[2] * (rad * Math.cos(a)) + fwd[2] * (rad * Math.sin(a));
+          const tx = bx + up[0] * tall;
+          const ty = by + up[1] * tall;
+          const tz = bz + up[2] * tall;
+          const c = isCenter ? PISTIL_COL : ANTHER_COL;
+          const v0 = addVert(bx - 0.012, by, bz, fx, fy, fz, up[0], up[1], up[2], PISTIL_COL[0], PISTIL_COL[1], PISTIL_COL[2], 2, 4, sp.delay + 0.1);
+          const v1 = addVert(bx + 0.012, by, bz, fx, fy, fz, up[0], up[1], up[2], PISTIL_COL[0], PISTIL_COL[1], PISTIL_COL[2], 2, 4, sp.delay + 0.1);
+          const v2 = addVert(tx, ty, tz, fx, fy, fz, up[0], up[1], up[2], c[0], c[1], c[2], 2, 4, sp.delay + 0.1);
+          addTri(v0, v1, v2);
+        }
+      }
+
+      // Pack into TypedArrays
+      vertCount = ax.length;
+      triCount  = i0.length;
+      vX  = new Float32Array(ax);  vY  = new Float32Array(ay);  vZ  = new Float32Array(az);
+      vBx = new Float32Array(abx); vBy = new Float32Array(aby); vBz = new Float32Array(abz);
+      vNX = new Float32Array(anx); vNY = new Float32Array(any); vNZ = new Float32Array(anz);
+      vR  = new Float32Array(ar);  vG  = new Float32Array(ag);  vB  = new Float32Array(ab);
+      vPhase = new Uint8Array(aph);
+      vMat   = new Uint8Array(amt);
+      vDelay = new Float32Array(adl);
+      tI0 = new Uint32Array(i0);
+      tI1 = new Uint32Array(i1);
+      tI2 = new Uint32Array(i2);
+
+      sX = new Float32Array(vertCount);
+      sY = new Float32Array(vertCount);
+      sZ = new Float32Array(vertCount);
+      sR = new Float32Array(vertCount);
+      sG = new Float32Array(vertCount);
+      sB = new Float32Array(vertCount);
+
+      // Tasteful Baby's Breath micro-clusters around upper edges
+      babysBreath = [];
+      for (let c = 0; c < 14; c++) {
+        const ang = (c / 14) * TAU + rng() * 0.25;
+        const rad = 0.44 + rng() * 0.36;
+        const cy = 0.54 + rng() * 0.48;
+        const cx = rad * Math.cos(ang);
+        const cz = rad * Math.sin(ang);
+        for (let f = 0; f < 3; f++) {
+          babysBreath.push({
+            x: cx + (rng() - 0.5) * 0.12,
+            y: cy + (rng() - 0.5) * 0.12,
+            z: cz + (rng() - 0.5) * 0.12
+          });
+        }
+      }
+
+      // 42 Floating 3D Shaded Pixel Petals
+      floatPetals = [];
+      for (let i = 0; i < 42; i++) {
+        floatPetals.push({
+          x: (rng() - 0.5) * 3.1,
+          y: (rng() - 0.5) * 3.0,
+          z: (rng() - 0.5) * 2.4,
+          vy: 0.09 + rng() * 0.12,
+          swayAmp: 0.14 + rng() * 0.20,
+          swayFreq: 0.6 + rng() * 1.0,
+          phase: rng() * TAU,
+          tint: 0.80 + rng() * 0.28
+        });
+      }
+    }
+
+    /* =========================================================================
+       PURE-JS 3D SOLID-SURFACE TRIANGLE RASTERIZER (Float32 Z-Buffer + Uint32 FB)
+       ========================================================================= */
+    const displayCanvas = document.getElementById("displayCanvas");
+    const displayCtx = displayCanvas.getContext("2d", { alpha: false });
+
+    const fbCanvas = document.createElement("canvas");
+    const fbCtx = fbCanvas.getContext("2d", { alpha: false });
+
+    let fbW = 160, fbH = 220;
+    let imgData, pix32, zBuf;
+
+    const BG_ABGR = (255 << 24) | (6 << 16) | (4 << 8) | 4; // #040406 in little-endian ABGR
+
+    function resizeRenderer() {
+      const stage = document.getElementById("heroStage");
+      const rect = stage.getBoundingClientRect();
+      const cssW = Math.max(1, rect.width);
+      const cssH = Math.max(1, rect.height);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      displayCanvas.width = Math.floor(cssW * dpr);
+      displayCanvas.height = Math.floor(cssH * dpr);
+
+      const isHD = state.renderMode === "hd";
+      displayCanvas.classList.toggle("hd-mode", isHD);
+
+      const targetW = isHD ? 356 : 160;
+      fbW = Math.max(96, Math.min(targetW, Math.floor(cssW * (isHD ? 1.0 : 0.48))));
+      fbH = Math.max(96, Math.round(fbW * (cssH / cssW)));
+
+      fbCanvas.width = fbW;
+      fbCanvas.height = fbH;
+      imgData = fbCtx.createImageData(fbW, fbH);
+      pix32 = new Uint32Array(imgData.data.buffer);
+      zBuf = new Float32Array(fbW * fbH);
+    }
+
+    // Fast Scanline Gouraud-Shaded Triangle Rasterizer with Per-Pixel Z-Buffer
+    function rasterTri(
+      x0, y0, z0, r0, g0, b0,
+      x1, y1, z1, r1, g1, b1,
+      x2, y2, z2, r2, g2, b2
+    ) {
+      // Sort vertices by Y ascending (y0 <= y1 <= y2)
+      let t;
+      if (y0 > y1) {
+        t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; t = z0; z0 = z1; z1 = t;
+        t = r0; r0 = r1; r1 = t; t = g0; g0 = g1; g1 = t; t = b0; b0 = b1; b1 = t;
+      }
+      if (y1 > y2) {
+        t = x1; x1 = x2; x2 = t; t = y1; y1 = y2; y2 = t; t = z1; z1 = z2; z2 = t;
+        t = r1; r1 = r2; r2 = t; t = g1; g1 = g2; g2 = t; t = b1; b1 = b2; b2 = t;
+      }
+      if (y0 > y1) {
+        t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; t = z0; z0 = z1; z1 = t;
+        t = r0; r0 = r1; r1 = t; t = g0; g0 = g1; g1 = t; t = b0; b0 = b1; b1 = t;
+      }
+
+      const iy0 = Math.ceil(y0);
+      const iy2 = Math.floor(y2);
+      if (iy2 < 0 || iy0 >= fbH || iy0 > iy2) return;
+
+      const dy02 = y2 - y0;
+      if (dy02 < 1e-4) return;
+      const inv02 = 1 / dy02;
+      const dy01 = y1 - y0;
+      const dy12 = y2 - y1;
+      const inv01 = dy01 > 1e-4 ? 1 / dy01 : 0;
+      const inv12 = dy12 > 1e-4 ? 1 / dy12 : 0;
+
+      const yStart = iy0 < 0 ? 0 : iy0;
+      const yEnd   = iy2 >= fbH ? fbH - 1 : iy2;
+
+      for (let y = yStart; y <= yEnd; y++) {
+        const a = (y - y0) * inv02;
+        let ax = x0 + (x2 - x0) * a;
+        let az = z0 + (z2 - z0) * a;
+        let ar = r0 + (r2 - r0) * a;
+        let ag = g0 + (g2 - g0) * a;
+        let ab = b0 + (b2 - b0) * a;
+
+        let bx, bz, br, bg, bb;
+        if (y < y1) {
+          const b = (y - y0) * inv01;
+          bx = x0 + (x1 - x0) * b;
+          bz = z0 + (z1 - z0) * b;
+          br = r0 + (r1 - r0) * b;
+          bg = g0 + (g1 - g0) * b;
+          bb = b0 + (b1 - b0) * b;
+        } else {
+          const b = (y - y1) * inv12;
+          bx = x1 + (x2 - x1) * b;
+          bz = z1 + (z2 - z1) * b;
+          br = r1 + (r2 - r1) * b;
+          bg = g1 + (g2 - g1) * b;
+          bb = b1 + (b2 - b1) * b;
+        }
+
+        if (ax > bx) {
+          t = ax; ax = bx; bx = t; t = az; az = bz; bz = t;
+          t = ar; ar = br; br = t; t = ag; ag = bg; bg = t; t = ab; ab = bb; bb = t;
+        }
+
+        const ix0 = Math.ceil(ax);
+        const ix1 = Math.floor(bx);
+        if (ix1 < 0 || ix0 >= fbW || ix0 > ix1) continue;
+
+        const xStart = ix0 < 0 ? 0 : ix0;
+        const xEnd   = ix1 >= fbW ? fbW - 1 : ix1;
+        const span   = bx - ax;
+        const invSpan = span > 1e-4 ? 1 / span : 0;
+        const dz = (bz - az) * invSpan;
+        const dr = (br - ar) * invSpan;
+        const dg = (bg - ag) * invSpan;
+        const db = (bb - ab) * invSpan;
+
+        const pre = xStart - ax;
+        let cz = az + dz * pre;
+        let cr = ar + dr * pre;
+        let cg = ag + dg * pre;
+        let cb = ab + db * pre;
+
+        let idx = y * fbW + xStart;
+        for (let x = xStart; x <= xEnd; x++, idx++) {
+          if (cz > zBuf[idx]) {
+            zBuf[idx] = cz;
+            const rr = cr > 255 ? 255 : cr < 0 ? 0 : cr | 0;
+            const gg = cg > 255 ? 255 : cg < 0 ? 0 : cg | 0;
+            const bb2 = cb > 255 ? 255 : cb < 0 ? 0 : cb | 0;
+            pix32[idx] = (255 << 24) | (bb2 << 16) | (gg << 8) | rr;
+          }
+          cz += dz; cr += dr; cg += dg; cb += db;
+        }
+      }
+    }
+
+    // 3-Point Botanical Lighting
+    const KEY_L  = norm3(-0.48, 0.72, 0.62); // Front-top-left key light
+    const FILL_L = norm3(0.68, 0.20, 0.42);  // Warm right fill
+
+    function renderLoop(now) {
+      const elapsed = (now - state.bloomStart) / 1000;
+
+      // Dedication fade-in
+      const dedBar = document.getElementById("dedicationBar");
+      if (elapsed > 1.8 && !dedBar.classList.contains("visible")) {
+        dedBar.classList.add("visible");
+      }
+
+      // Smooth continuous rotation + drag inertia
+      if (!state.isDragging) {
+        state.rotY += 0.0065 * state.spinSpeed;
+        state.rotY += state.velY;
+        state.rotX = clamp(state.rotX + state.velX, -0.35, 0.78);
+        state.velY *= 0.93;
+        state.velX *= 0.90;
+        const targetX = 0.34 + Math.sin(now * 0.00075) * 0.04;
+        state.rotX += (targetX - state.rotX) * 0.018;
+      }
+
+      // Staged Opening Assembly Animation (~2.6s)
+      const pWrap   = smoothstep(0.0, 1.05, elapsed);
+      const pStems  = smoothstep(0.35, 1.45, elapsed);
+      const pTulips = smoothstep(0.55, 2.55, elapsed);
+      const pRibbon = smoothstep(1.35, 2.60, elapsed);
+
+      // Clear Framebuffer & Z-Buffer
+      pix32.fill(BG_ABGR);
+      zBuf.fill(-1e9);
+
+      const cosY = Math.cos(state.rotY), sinY = Math.sin(state.rotY);
+      const cosX = Math.cos(state.rotX), sinX = Math.sin(state.rotX);
+
+      const camDist = 4.65 / state.zoom;
+      // Generous portrait & landscape framing so the full tall bouquet fits cleanly with breathing room
+      const fovScale = Math.min(fbW * 1.48, fbH * 1.24);
+      const halfW = fbW * 0.5;
+      const halfH = fbH * 0.51;
+
+      // 1. Transform & Light All Vertices
+      for (let i = 0; i < vertCount; i++) {
+        const ph = vPhase[i];
+        const baseP = ph === 0 ? pWrap : ph === 1 ? pStems : ph === 2 ? pTulips : pRibbon;
+        const localP = smoothstep(vDelay[i] * 0.45, 1.0, baseP);
+
+        let x = vX[i], y = vY[i], z = vZ[i];
+        if (localP < 0.999) {
+          const ease = 1 - Math.pow(1 - localP, 3);
+          x = vBx[i] + (x - vBx[i]) * ease;
+          y = vBy[i] + (y - vBy[i]) * ease;
+          z = vBz[i] + (z - vBz[i]) * ease;
+        }
+
+        // Rotate Y then X
+        const rx1 = x * cosY - z * sinY;
+        const rz1 = x * sinY + z * cosY;
+        const ry2 = y * cosX - rz1 * sinX;
+        const rz2 = y * sinX + rz1 * cosX;
+
+        const depth = camDist - rz2;
+        if (depth < 0.4 || localP <= 0.005) {
+          sZ[i] = -1e9;
+          continue;
+        }
+
+        const invD = fovScale / depth;
+        sX[i] = halfW + rx1 * invD;
+        sY[i] = halfH - ry2 * invD;
+        sZ[i] = rz2;
+
+        // Rotate normal & compute 3D Phong lighting
+        const nx1 = vNX[i] * cosY - vNZ[i] * sinY;
+        const nz1 = vNX[i] * sinY + vNZ[i] * cosY;
+        const ny2 = vNY[i] * cosX - nz1 * sinX;
+        const nz2 = vNY[i] * sinX + nz1 * cosX;
+
+        const mat = vMat[i];
+        const dotKey  = nx1 * KEY_L[0] + ny2 * KEY_L[1] + nz2 * KEY_L[2];
+        const dotFill = nx1 * FILL_L[0] + ny2 * FILL_L[1] + nz2 * FILL_L[2];
+
+        // Double-sided translucent lighting for thin petals & kraft sheets
+        const key  = (mat === 2 || mat === 0) ? Math.abs(dotKey) * 0.72 + Math.max(0, dotKey) * 0.28 : Math.max(0, dotKey);
+        const fill = Math.max(0, dotFill) * 0.28;
+        const rim  = Math.pow(1 - Math.min(1, Math.abs(nz2)), 2.2) * 0.26;
+        const spec = mat === 3 ? Math.pow(Math.max(0, dotKey), 10) * 0.35 : (mat === 2 ? Math.pow(Math.max(0, dotKey), 14) * 0.14 : 0);
+
+        const shade = clamp(0.32 + key * 0.68 + fill + rim, 0.22, 1.18);
+        sR[i] = vR[i] * shade + spec * 210;
+        sG[i] = vG[i] * shade + spec * 200;
+        sB[i] = vB[i] * shade + spec * 210;
+      }
+
+      // 2. Rasterize All Triangles
+      for (let t = 0; t < triCount; t++) {
+        const a = tI0[t], b = tI1[t], c = tI2[t];
+        if (sZ[a] < -1e8 || sZ[b] < -1e8 || sZ[c] < -1e8) continue;
+        rasterTri(
+          sX[a], sY[a], sZ[a], sR[a], sG[a], sB[a],
+          sX[b], sY[b], sZ[b], sR[b], sG[b], sB[b],
+          sX[c], sY[c], sZ[c], sR[c], sG[c], sB[c]
+        );
+      }
+
+      // 3. Draw Crisp Baby's Breath Ivory Micro-Dots (Z-tested)
+      if (pRibbon > 0.15) {
+        const bbCol = (255 << 24) | (248 << 16) | (246 << 8) | 255;
+        const dotR = state.renderMode === "hd" ? 1 : 0;
+        for (let i = 0; i < babysBreath.length; i++) {
+          const bp = babysBreath[i];
+          const rx1 = bp.x * cosY - bp.z * sinY;
+          const rz1 = bp.x * sinY + bp.z * cosY;
+          const ry2 = bp.y * cosX - rz1 * sinX;
+          const rz2 = bp.y * sinX + rz1 * cosX;
+          const depth = camDist - rz2;
+          if (depth < 0.5) continue;
+          const invD = fovScale / depth;
+          const sx = (halfW + rx1 * invD) | 0;
+          const sy = (halfH - ry2 * invD) | 0;
+          for (let dy = -dotR; dy <= dotR; dy++) {
+            const py = sy + dy;
+            if (py < 0 || py >= fbH) continue;
+            for (let dx = -dotR; dx <= dotR; dx++) {
+              const px = sx + dx;
+              if (px < 0 || px >= fbW) continue;
+              const idx = py * fbW + px;
+              if (rz2 + 0.04 > zBuf[idx]) {
+                zBuf[idx] = rz2 + 0.04;
+                pix32[idx] = bbCol;
+              }
+            }
+          }
+        }
+      }
+
+      // 4. Draw Floating 3D Shaded Pixel Petals (Depth-tested against Z-Buffer)
+      const pCol = PALETTES[state.paletteKey].petalFloat;
+      const tSec = now * 0.001;
+      const pSize = state.renderMode === "hd" ? 2 : 1;
+      for (let i = 0; i < floatPetals.length; i++) {
+        const fp = floatPetals[i];
+        let py = ((fp.y - tSec * fp.vy + 1.5) % 3.0);
+        if (py < 0) py += 3.0;
+        py -= 1.5;
+        const px = fp.x + Math.sin(tSec * fp.swayFreq + fp.phase) * fp.swayAmp;
+        const pz = fp.z + Math.cos(tSec * fp.swayFreq * 0.8 + fp.phase) * fp.swayAmp;
+
+        const rx1 = px * cosY - pz * sinY;
+        const rz1 = px * sinY + pz * cosY;
+        const ry2 = py * cosX - rz1 * sinX;
+        const rz2 = py * sinX + rz1 * cosX;
+        const depth = camDist - rz2;
+        if (depth < 0.6) continue;
+
+        const invD = fovScale / depth;
+        const sx = (halfW + rx1 * invD) | 0;
+        const sy = (halfH - ry2 * invD) | 0;
+        const rr = Math.min(255, (pCol[0] * fp.tint) | 0);
+        const gg = Math.min(255, (pCol[1] * fp.tint) | 0);
+        const bb = Math.min(255, (pCol[2] * fp.tint) | 0);
+        const col32 = (255 << 24) | (bb << 16) | (gg << 8) | rr;
+
+        for (let dy = 0; dy <= pSize; dy++) {
+          const cy = sy + dy;
+          if (cy < 0 || cy >= fbH) continue;
+          for (let dx = 0; dx <= pSize; dx++) {
+            const cx = sx + dx;
+            if (cx < 0 || cx >= fbW) continue;
+            const idx = cy * fbW + cx;
+            if (rz2 > zBuf[idx]) {
+              zBuf[idx] = rz2;
+              pix32[idx] = col32;
+            }
+          }
+        }
+      }
+
+      // 5. Blit Framebuffer to Display Canvas (Crisp Nearest-Neighbor in Pixel Mode)
+      fbCtx.putImageData(imgData, 0, 0);
+      displayCtx.imageSmoothingEnabled = state.renderMode === "hd";
+      displayCtx.drawImage(fbCanvas, 0, 0, displayCanvas.width, displayCanvas.height);
+
+      // 6. Scroll Live Code Pane
+      if (state.showCode) {
+        updateCodeScroll(now);
+      }
+
+      requestAnimationFrame(renderLoop);
+    }
+
+    /* =========================================================================
+       LIVE SCROLLING PYTHON CODE TERMINAL
+       ========================================================================= */
+    const codeTrack = document.getElementById("codeTrack");
+    let codeBlockH = 1;
+    let codeScrollY = 0;
+    let lastCodeT = performance.now();
+
+    function initCodeTerminal() {
+      const startLn = 294;
+      let html = "";
+      for (let copy = 0; copy < 2; copy++) {
+        html += `<div id="cb${copy}">`;
+        for (let i = 0; i < RAW_CODE_LINES.length; i++) {
+          html += `<div class="code-row"><span class="ln">${startLn + i}</span><span class="lc">${highlightPythonLine(RAW_CODE_LINES[i])}</span></div>`;
+        }
+        html += `</div>`;
+      }
+      codeTrack.innerHTML = html;
+      const b0 = document.getElementById("cb0");
+      if (b0) codeBlockH = b0.offsetHeight || 420;
+    }
+
+    function updateCodeScroll(now) {
+      const dt = Math.min(0.05, (now - lastCodeT) / 1000);
+      lastCodeT = now;
+      codeScrollY += dt * 14.5;
+      if (codeScrollY >= codeBlockH) codeScrollY -= codeBlockH;
+      codeTrack.style.transform = `translate3d(0, -${codeScrollY.toFixed(2)}px, 0)`;
+    }
+
+    /* =========================================================================
+       INTERACTIVE TOUCH / MOUSE DRAG, WHEEL ZOOM & DOUBLE-TAP CLEAN MODE
+       ========================================================================= */
+    const heroStage = document.getElementById("heroStage");
+    let lastTap = 0;
+
+    heroStage.addEventListener("pointerdown", (e) => {
+      state.isDragging = true;
+      state.lastX = e.clientX;
+      state.lastY = e.clientY;
+      heroStage.setPointerCapture(e.pointerId);
+
+      const now = Date.now();
+      if (now - lastTap < 330 && !state.giftMode) {
+        state.uiHidden = !state.uiHidden;
+        syncUI();
+        showToast(state.uiHidden ? "وضع التصوير النظيف — اضغط مرتين لإرجاع الزر" : "تم إظهار زر التخصيص");
+      }
+      lastTap = now;
+    });
+
+    heroStage.addEventListener("pointermove", (e) => {
+      if (!state.isDragging) return;
+      const dx = e.clientX - state.lastX;
+      const dy = e.clientY - state.lastY;
+      state.lastX = e.clientX;
+      state.lastY = e.clientY;
+
+      state.rotY += dx * 0.011;
+      state.rotX = clamp(state.rotX + dy * 0.008, -0.35, 0.78);
+      state.velY = dx * 0.003;
+      state.velX = dy * 0.002;
+    });
+
+    const stopDrag = () => { state.isDragging = false; };
+    heroStage.addEventListener("pointerup", stopDrag);
+    heroStage.addEventListener("pointercancel", stopDrag);
+
+    heroStage.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      state.zoom = clamp(state.zoom - e.deltaY * 0.0008, 0.74, 1.45);
+    }, { passive: false });
+
+    /* =========================================================================
+       ARABIC UI CONTROLS & 100% OFFLINE GIFT HTML EXPORT
+       ========================================================================= */
+    const btnOpenModal  = document.getElementById("btnOpenModal");
+    const btnGiftReplay = document.getElementById("btnGiftReplay");
+    const modalBackdrop = document.getElementById("modalBackdrop");
+    const customModal   = document.getElementById("customModal");
+    const dedicationBar = document.getElementById("dedicationBar");
+    const dedicationMain = document.getElementById("dedicationMain");
+    const codeTerminal  = document.getElementById("codeTerminal");
+    const inputMsg      = document.getElementById("inputMsg");
+    const btnModePixel  = document.getElementById("btnModePixel");
+    const btnModeHD     = document.getElementById("btnModeHD");
+    const paletteGrid   = document.getElementById("paletteGrid");
+    const chkCode       = document.getElementById("chkCode");
+    const rngSpeed      = document.getElementById("rngSpeed");
+    const speedVal      = document.getElementById("speedVal");
+    const toastEl       = document.getElementById("toast");
+
+    let toastTimer = null;
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
+    }
+
+    function openModal() {
+      modalBackdrop.classList.add("open");
+      customModal.classList.add("open");
+    }
+
+    function closeModal() {
+      modalBackdrop.classList.remove("open");
+      customModal.classList.remove("open");
+    }
+
+    function replayBloom() {
+      dedicationBar.classList.remove("visible");
+      state.bloomStart = performance.now();
+    }
+
+    function syncUI() {
+      const P = PALETTES[state.paletteKey] || PALETTES.coral_pink;
+      document.documentElement.style.setProperty("--accent", P.accent);
+      document.documentElement.style.setProperty("--accent-glow", P.accent + "66");
+
+      const cleanMsg = (state.msg || "").trim();
+      dedicationMain.textContent = cleanMsg;
+      dedicationBar.classList.toggle("empty", cleanMsg.length === 0);
+      inputMsg.value = state.msg;
+
+      btnModePixel.classList.toggle("active", state.renderMode === "pixel");
+      btnModeHD.classList.toggle("active", state.renderMode === "hd");
+
+      chkCode.checked = state.showCode;
+      rngSpeed.value = state.spinSpeed;
+      speedVal.textContent = state.spinSpeed.toFixed(1) + "x";
+
+      codeTerminal.classList.toggle("hidden-code", !state.showCode);
+
+      if (state.giftMode) {
+        btnOpenModal.classList.add("hidden-ui");
+        btnGiftReplay.classList.add("visible");
+      } else {
+        btnOpenModal.classList.toggle("hidden-ui", state.uiHidden);
+        btnGiftReplay.classList.remove("visible");
+      }
+
+      document.querySelectorAll(".palette-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.key === state.paletteKey);
+      });
+    }
+
+    function buildPaletteButtons() {
+      paletteGrid.innerHTML = "";
+      Object.keys(PALETTES).forEach((key) => {
+        const P = PALETTES[key];
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "palette-btn";
+        btn.dataset.key = key;
+        btn.innerHTML = `<span class="swatch" style="background:${P.swatch}"></span><span>${P.name}</span>`;
+        btn.addEventListener("click", () => {
+          state.paletteKey = key;
+          buildBouquetMesh(key);
+          syncUI();
+        });
+        paletteGrid.appendChild(btn);
+      });
+    }
+
+    btnOpenModal.addEventListener("click", openModal);
+    btnGiftReplay.addEventListener("click", replayBloom);
+    document.getElementById("btnCloseModal").addEventListener("click", closeModal);
+    modalBackdrop.addEventListener("click", closeModal);
+
+    inputMsg.addEventListener("input", (e) => {
+      state.msg = e.target.value;
+      syncUI();
+    });
+
+    btnModePixel.addEventListener("click", () => {
+      state.renderMode = "pixel";
+      syncUI();
+      resizeRenderer();
+    });
+
+    btnModeHD.addEventListener("click", () => {
+      state.renderMode = "hd";
+      syncUI();
+      resizeRenderer();
+    });
+
+    chkCode.addEventListener("change", (e) => {
+      state.showCode = e.target.checked;
+      syncUI();
+      setTimeout(resizeRenderer, 320);
+    });
+
+    rngSpeed.addEventListener("input", (e) => {
+      state.spinSpeed = parseFloat(e.target.value);
+      speedVal.textContent = state.spinSpeed.toFixed(1) + "x";
+    });
+
+    document.getElementById("btnReplay").addEventListener("click", () => {
+      closeModal();
+      replayBloom();
+    });
+
+    document.getElementById("btnCleanMode").addEventListener("click", () => {
+      closeModal();
+      state.uiHidden = true;
+      syncUI();
+      showToast("وضع التصوير النظيف — اضغط مرتين لإرجاع الزر");
+    });
+
+    // Export 100% Standalone Offline Gift HTML File
+    document.getElementById("btnDownloadGift").addEventListener("click", () => {
+      try {
+        const baked = JSON.stringify({
+          msg: state.msg.trim(),
+          palette: state.paletteKey,
+          renderMode: state.renderMode,
+          showCode: state.showCode,
+          spinSpeed: state.spinSpeed,
+          giftMode: true
+        });
+        let html = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;
+        html = html.replace(
+          /\/\*__GIFT_CONFIG_START__\*\/[\s\S]*?\/\*__GIFT_CONFIG_END__\*\//,
+          `/*__GIFT_CONFIG_START__*/${baked}/*__GIFT_CONFIG_END__*/`
+        );
+        html = html.replace(/class="modal-backdrop"/g, 'class="modal-backdrop"');
+        html = html.replace(/class="custom-modal"/g, 'class="custom-modal"');
+
+        const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "tulip-bouquet-gift.html";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast("تم تحميل ملف الهدية بنجاح! 🌷");
+      } catch (err) {
+        showToast("تعذر إنشاء الملف");
+      }
+    });
+
+    /* =========================================================================
+       INIT
+       ========================================================================= */
+    window.addEventListener("resize", () => {
+      resizeRenderer();
+      const b0 = document.getElementById("cb0");
+      if (b0) codeBlockH = b0.offsetHeight || 420;
+    });
+
+    window.onload = function () {
+      buildPaletteButtons();
+      buildBouquetMesh(state.paletteKey);
+      initCodeTerminal();
+      syncUI();
+      resizeRenderer();
+      state.bloomStart = performance.now();
+      requestAnimationFrame(renderLoop);
+    };
+  </script>
+
+</body></html>
